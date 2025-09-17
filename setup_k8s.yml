@@ -1,0 +1,120 @@
+---
+- name: Préparation et configuration du cluster Kubernetes
+  hosts: all
+  become: true
+  tasks:
+    # Désactivation swap
+    - name: Désactiver swap runtime
+      command: swapoff -a
+
+    - name: Désactiver swap dans /etc/fstab
+      replace:
+        path: /etc/fstab
+        regexp: '^\s*(.+\s+swap\s+.+)$'
+        replace: '# \1'
+
+    # Dépendances de base
+    - name: Installer dépendances
+      apt:
+        name:
+          - apt-transport-https
+          - ca-certificates
+          - curl
+          - software-properties-common
+          - gnupg
+        state: present
+        update_cache: yes
+
+    # Créer dossier keyrings
+    - name: Créer le dossier keyrings si inexistant
+      file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: '0755'
+
+    # Télécharger et installer la clé GPG de Kubernetes
+    - name: Télécharger la clé GPG Kubernetes
+      get_url:
+        url: https://pkgs.k8s.io/core:/stable:/v1.30/deb/Release.key
+        dest: /etc/apt/keyrings/kubernetes-apt-keyring.asc
+        mode: '0644'
+
+    # Ajouter le dépôt Kubernetes
+    - name: Ajouter repository Kubernetes (v1.30)
+      apt_repository:
+        repo: "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.asc] https://pkgs.k8s.io/core:/stable:/v1.30/deb/ /"
+        state: present
+        filename: kubernetes
+        update_cache: yes
+
+    # Installer Docker et Kubernetes
+    - name: Installer Docker et Kubernetes
+      apt:
+        name:
+          - docker.io
+          - kubelet
+          - kubeadm
+          - kubectl
+        state: present
+        update_cache: yes
+
+    # Activer et démarrer Docker
+    - name: Activer et démarrer Docker
+      systemd:
+        name: docker
+        enabled: yes
+        state: started
+
+    # Initialisation master
+    - name: Initialiser le master
+      command: kubeadm init --apiserver-advertise-address={{  master_ip }} --pod-network-cidr=192.168.0.0/16 --ignore-preflight-errors=all
+      when: node_role == "master"
+      register: kubeadm_init
+      changed_when: "'This node has joined the cluster' not in kubeadm_init.stdout"
+
+    - name: Créer dossier .kube pour l'utilisateur vagrant
+      file:
+        path: /home/vagrant/.kube
+        state: directory
+        owner: vagrant
+        group: vagrant
+        mode: 0755
+      when: node_role == "master"
+
+    - name: Copier le fichier admin.conf
+      copy:
+        src: /etc/kubernetes/admin.conf
+        dest: /home/vagrant/.kube/config
+        remote_src: yes
+        owner: vagrant
+        group: vagrant
+        mode: 0644
+      when: node_role == "master"
+
+    - name: Déployer Calico CNI
+      become_user: vagrant
+      shell: kubectl apply -f https://docs.projectcalico.org/manifests/calico.yaml
+      when: node_role == "master"
+
+    - name: Générer la commande de join pour les workers
+      command: kubeadm token create --print-join-command 
+      register: join_cmd
+      when: node_role == "master"
+
+    - name: Sauvegarder la commande de join dans un script partagé
+      copy:
+        content: "{{ join_cmd.stdout }} --ignore-preflight-errors=all"
+        dest: /vagrant/kubeadm_join_command.sh
+        mode: '0755'
+      when: node_role == "master"
+
+    # Joindre les workers
+    - name: Attendre que le script de join existe
+      wait_for:
+        path: /vagrant/kubeadm_join_command.sh
+        timeout: 300
+      when: node_role == "worker"
+
+    - name: Joindre les workers au cluster
+      command: sh /vagrant/kubeadm_join_command.sh
+      when: node_role == "worker"

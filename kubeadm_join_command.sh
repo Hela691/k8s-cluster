@@ -1,0 +1,1 @@
+kubeadm join 192.168.56.10:6443 --token 1nu0sv.tl61ahmz9to2z0jm --discovery-token-ca-cert-hash sha256:c4998d5e95a61cc8111857d2603834b6b8ff23ef5127b3d7cf52c77485f3231c  --ignore-preflight-errors=all
